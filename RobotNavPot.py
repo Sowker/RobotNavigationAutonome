@@ -234,55 +234,62 @@ simu.plotPotential(4)
 
 simu.plotPotential3D(5)
 
-
 # show plots
 plt.show()
 
-
+"""
 # # Animation *********************************
-# fig = plt.figure()
-# ax = fig.add_subplot(111, aspect='equal', autoscale_on=False, xlim=(-25, 25), ylim=(-25, 25))
-# ax.grid()
-# ax.set_xlabel('x (m)')
-# ax.set_ylabel('y (m)')
+fig = plt.figure()
+ax = fig.add_subplot(111, aspect='equal', autoscale_on=False, xlim=(-25, 25), ylim=(-25, 25))
+ax.grid()
+ax.set_xlabel('x (m)')
+ax.set_ylabel('y (m)')
 
-# robotBody, = ax.plot([], [], 'o-', lw=2)
-# robotDirection, = ax.plot([], [], '-', lw=1, color='k')
-# wayPoint, = ax.plot([], [], 'o-', lw=2, color='b')
-# time_template = 'time = %.1fs'
-# time_text = ax.text(0.05, 0.9, '', transform=ax.transAxes)
-# potential_template = 'potential = %.1f'
-# potential_text = ax.text(0.05, 0.1, '', transform=ax.transAxes)
-# WPArea, = ax.plot([], [], ':', lw=1, color='b')
+robotBody, = ax.plot([], [], 'o-', lw=2)
+robotDirection, = ax.plot([], [], '-', lw=1, color='k')
+wayPoint, = ax.plot([], [], 'o-', lw=2, color='b')
+time_template = 'time = %.1fs'
+time_text = ax.text(0.05, 0.9, '', transform=ax.transAxes)
+potential_template = 'potential = %.1f'
+potential_text = ax.text(0.05, 0.1, '', transform=ax.transAxes)
+WPArea, = ax.plot([], [], ':', lw=1, color='b')
 
-# thetaWPArea = np.arange(0.0, 2.0 * math.pi + 2 * math.pi / 30.0, 2.0 * math.pi / 30.0)
-# xWPArea = WPManager.epsilonWP * np.cos(thetaWPArea)
-# yWPArea = WPManager.epsilonWP * np.sin(thetaWPArea)
+thetaWPArea = np.arange(0.0, 2.0 * math.pi + 2 * math.pi / 30.0, 2.0 * math.pi / 30.0)
+xWPArea = WPManager.epsilonWP * np.cos(thetaWPArea)
+yWPArea = WPManager.epsilonWP * np.sin(thetaWPArea)
 
-# def initAnimation():
-#     robotDirection.set_data([], [])
-#     robotBody.set_data([], [])
-#     wayPoint.set_data([], [])
-#     WPArea.set_data([], [])
-#     robotBody.set_color('r')
-#     robotBody.set_markersize(20)
-#     time_text.set_text('')
-#     potential_text.set_text('')
-#     return robotBody, robotDirection, wayPoint, time_text, potential_text, WPArea
+def initAnimation():
+     robotDirection.set_data([], [])
+     robotBody.set_data([], [])
+     wayPoint.set_data([], [])
+     WPArea.set_data([], [])
+     robotBody.set_color('r')
+     robotBody.set_markersize(20)
+     time_text.set_text('')
+     potential_text.set_text('')
+     return robotBody, robotDirection, wayPoint, time_text, potential_text, WPArea
 
-# def animate(i):
-#     robotBody.set_data(simu.x[i], simu.y[i])
-#     wayPoint.set_data(simu.xr[i], simu.yr[i])
-#     WPArea.set_data(simu.xr[i] + xWPArea.transpose(), simu.yr[i] + yWPArea.transpose())
-#     thisx = [simu.x[i], simu.x[i] + 0.5 * math.cos(simu.theta[i])]
-#     thisy = [simu.y[i], simu.y[i] + 0.5 * math.sin(simu.theta[i])]
-#     robotDirection.set_data(thisx, thisy)
-#     time_text.set_text(time_template % (i * simu.dt))
-#     potential_text.set_text(potential_template % (pot.value([simu.x[i], simu.y[i]])))
-#     return robotBody, robotDirection, wayPoint, time_text, potential_text, WPArea
+def animate(i):
+     robotBody.set_data([simu.x[i]], [simu.y[i]])
+     wayPoint.set_data([simu.xr[i]], [simu.yr[i]])
+     WPArea.set_data(simu.xr[i] + xWPArea.transpose(), simu.yr[i] + yWPArea.transpose())
+     thisx = [simu.x[i], simu.x[i] + 0.5 * math.cos(simu.theta[i])]
+     thisy = [simu.y[i], simu.y[i] + 0.5 * math.sin(simu.theta[i])]
+     robotDirection.set_data(thisx, thisy)
+     time_text.set_text(time_template % (i * simu.dt))
+     potential_text.set_text(potential_template % (pot.value([simu.x[i], simu.y[i]])))
+     return robotBody, robotDirection, wayPoint, time_text, potential_text, WPArea
 
-# ani = animation.FuncAnimation(fig, animate, np.arange(1, len(simu.t)),
-#     interval=4, blit=True, init_func=initAnimation, repeat=False)
-# # interval=25
+# only animate simulated steps (arrays are NaN-padded after the break), subsampled
+nSteps = int(np.count_nonzero(~np.isnan(simu.x)))
+frameStep = 20  # one frame every 20*dt = 0.2 s
+frames = np.arange(1, nSteps, frameStep)
 
-# # ani.save('robot.mp4', fps=15)
+ani = animation.FuncAnimation(fig, animate, frames, interval=40, blit=True, init_func=initAnimation, repeat=False)
+print("Saving robot.gif (%d frames)..." % len(frames))
+ani.save('robot.gif', writer='pillow', fps=25)
+print("robot.gif saved")
+
+# Show live window
+plt.show()
+"""
