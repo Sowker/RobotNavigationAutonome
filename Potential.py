@@ -81,6 +81,7 @@ class Potential:
         for i in range(self.difficulty):
             sumval += self.weight[i]*self.distribution[i].pdf(pos)
         
+        sumval = np.maximum(sumval, 1e-300)
         return np.fmax(310.+np.log10(sumval), -10.)
 
 
