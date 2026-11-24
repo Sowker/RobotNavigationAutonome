@@ -45,7 +45,7 @@ WPManager = rob.WPManager(WPlist, epsilonWP)
 
 # duration of scenario and time step for numerical integration
 t0 = 0.0
-tf = 500.0
+tf = 1500.0
 dt = 0.01
 simu = rob.RobotSimulation(robot, t0, tf, dt)
 
@@ -60,19 +60,24 @@ firstIter = True
 
 # suivi du contour
 fSeuil = 240.0       # niveau du contour
-Vcontour = 1.0       # vitesse pendant l'approche et le tour (m/s)
+Vcontour = 1.0       # vitesse pendant l'approche, le tour et les allers vers les coins (m/s)
 kpContour = 0.06     # gain sur l'ecart f - fSeuil
 kdContour = 0.08     # gain sur df/dt
 distEloigne = 5.0    # le robot doit d'abord s'eloigner du point d'entree (m)
 distFinTour = 1.5    # fin du tour quand il revient a cette distance (m)
+tolContour = 3.0     # ecart max |f - fSeuil| pour enregistrer un point du contour
 
 # decoupage du contour en arcs
 nFenetre = 10        # fenetre de points pour mesurer la variation de cap
-seuilVirage = 0.3    # baisse de cap (rad) qui signale un coin (virage a droite)
+seuilVirage = 0.3    # baisse de cap (rad) qui signale un virage a droite
 nbPtsMin = 50        # arcs plus courts ignores
+tolDisque = 2.0      # marge (m) : un point du contour a plus de tolDisque a l'interieur du cercle l'invalide
 
 # finition
 rLosange = 2.0       # demi-diagonale du losange autour du centre estime (m)
+
+# verification des coins
+coins = [[-25.0, 25.0], [25.0, 25.0], [25.0, -25.0]]
 
 
 # donnees de la mission
@@ -86,23 +91,31 @@ contourTheta = []
 mesX = []
 mesY = []
 mesF = []
+xEntree, yEntree = x0, y0  # point d'entree du tour en cours
+xDepart, yDepart = math.inf, math.inf  # point de depart vers un coin
+coinFait = [False] * len(coins)
+dCoinPrec = [None] * len(coins)
+approcheCoin = [False] * len(coins)
+tourInitial = None    # tour du nuage initial mis de cote pendant le tour d'une source de coin
+xSourceCoin, ySourceCoin, RsourceCoin = 0.0, 0.0, 0.0  # plus grand cercle trouve parmi les sources de coin
 
 
-# centre de l'arc de plus grand rayon
+# centre et rayon du plus grand cercle valide parmi les arcs du contour
 def plusGrandCercle(contourX, contourY, contourTheta):
-    # coins : le cap diminue sur la fenetre (virage a droite)
+    # virages : le cap diminue sur la fenetre (virage a droite)
     N = len(contourX)
-    coin = [False] * N
+    contourTheta = np.unwrap(contourTheta)  # le cap peut avoir fait des tours complets pendant un aller-retour au coin
+    virage = [False] * N
     for k in range(nFenetre, N):
         if contourTheta[k] - contourTheta[k - nFenetre] < -seuilVirage:
             for j in range(k - nFenetre, k + 1):
-                coin[j] = True
+                virage[j] = True
 
-    # arcs : suites de points hors des coins
+    # arcs : suites de points hors des virages
     arcs = []
     arc = []
     for k in range(N):
-        if coin[k]:
+        if virage[k]:
             arcs.append(arc)
             arc = []
         else:
@@ -110,19 +123,41 @@ def plusGrandCercle(contourX, contourY, contourTheta):
     arcs.append(arc)
 
     # cercle x^2 + y^2 + D x + E y + F = 0 sur chaque arc, on garde le plus grand rayon
+    # parmi les cercles valides : le disque d'une source est entierement dans le nuage,
+    # donc aucun point du contour ne doit etre a l'interieur du cercle
+    Xall = np.array(contourX)
+    Yall = np.array(contourY)
     Rmax = 0.0
+    xc, yc = 0.0, 0.0
     for arc in arcs:
         if len(arc) >= nbPtsMin:
-            X = np.array(contourX)[arc]
-            Y = np.array(contourY)[arc]
+            X = Xall[arc]
+            Y = Yall[arc]
             M = np.column_stack([X, Y, np.ones_like(X)])
             D, E, F = np.linalg.lstsq(M, -(X**2 + Y**2), rcond=None)[0]
             R = math.sqrt(D**2 / 4 + E**2 / 4 - F)
-            if R > Rmax:
+            dMin = np.min(np.hypot(Xall + D / 2, Yall + E / 2))  # plus petite distance d'un point du contour au centre
+            if dMin > R - tolDisque and R > Rmax:
                 Rmax = R
                 xc = -D / 2
                 yc = -E / 2
-    return xc, yc
+    return xc, yc, Rmax
+
+
+def allerVers(xw, yw):
+    WPManager.WPList = [[xw, yw]]
+    WPManager.switchToNextWP()
+
+
+# quitte le contour vers le coin i
+def partirVersCoin(i):
+    global xDepart, yDepart, Rarret, sorti, phase
+    coinFait[i] = True
+    xDepart, yDepart = robot.x, robot.y
+    Rarret = plusGrandCercle(contourX, contourY, contourTheta)[2]
+    sorti = False
+    allerVers(coins[i][0], coins[i][1])
+    phase = 2
 
 
 # sommet du paraboloide f = a + b x + c y + d x^2 + e xy + g y^2
@@ -148,49 +183,107 @@ for t in simu.t:
             Vr = Vcontour
             thetar = theta0
             if (potentialValue >= fSeuil) != dedans:
-                WPManager.WPList.append([robot.x, robot.y])  # point d'entree
-                WPManager.switchToNextWP()
+                xEntree, yEntree = robot.x, robot.y
+                allerVers(xEntree, yEntree)
                 fPrev = potentialValue
                 phase = 1
 
         # phase 1 : tour du contour f = fSeuil, nuage a gauche
         elif phase == 1:
-            contourX.append(robot.x)
-            contourY.append(robot.y)
-            contourTheta.append(robot.theta)
+            # on n'enregistre que les points vraiment sur le contour (pas quand le robot rejoint le contour)
+            if abs(potentialValue - fSeuil) < tolContour:
+                contourX.append(robot.x)
+                contourY.append(robot.y)
+                contourTheta.append(robot.theta)
 
             Vr = Vcontour
             thetar = robot.theta - kpContour * (potentialValue - fSeuil) - kdContour * (potentialValue - fPrev) / positionCtrlPeriod
             fPrev = potentialValue
 
-            dEntree = WPManager.distanceToCurrentWP(robot.x, robot.y)
+            dEntree = math.hypot(robot.x - xEntree, robot.y - yEntree)
             if dEntree > distEloigne:
                 eloigne = True
             if eloigne and dEntree < distFinTour:
-                xc, yc = plusGrandCercle(contourX, contourY, contourTheta)
-                # losange autour du centre estime
-                WPManager.WPList = [[xc + rLosange, yc], [xc, yc + rLosange], [xc - rLosange, yc], [xc, yc - rLosange], [xc + rLosange, yc]]
-                WPManager.switchToNextWP()
-                phase = 2
+                xc, yc, R = plusGrandCercle(contourX, contourY, contourTheta)
+                if tourInitial is not None:
+                    # source de coin : on memorise son cercle et on retourne finir le tour du nuage initial
+                    if R > RsourceCoin:
+                        xSourceCoin, ySourceCoin, RsourceCoin = xc, yc, R
+                    contourX, contourY, contourTheta, xEntree, yEntree, eloigne = tourInitial
+                    tourInitial = None
+                    allerVers(xDepart, yDepart)
+                    phase = 3
+                elif not all(coinFait):
+                    # coin pas encore teste (point le plus proche = point d'entree)
+                    partirVersCoin(coinFait.index(False))
+                else:
+                    # tour initial complet : on garde le plus grand cercle (nuage initial ou source de coin)
+                    if RsourceCoin > R:
+                        xc, yc = xSourceCoin, ySourceCoin
+                    # losange autour du centre estime
+                    WPManager.WPList = [[xc + rLosange, yc], [xc, yc + rLosange], [xc - rLosange, yc], [xc, yc - rLosange], [xc + rLosange, yc]]
+                    WPManager.switchToNextWP()
+                    phase = 4
 
-        # phase 2 : aller au losange, phase 3 : parcourir le losange, phase 4 : aller au pic
+            # nuage initial : au point le plus proche d'un coin, on part le verifier
+            elif tourInitial is None and eloigne and math.hypot(robot.x - xDepart, robot.y - yDepart) > distEloigne:
+                for i in range(len(coins)):
+                    d = math.hypot(coins[i][0] - robot.x, coins[i][1] - robot.y)
+                    # coin a droite du robot = cote exterieur (le nuage est a gauche)
+                    aDroite = math.cos(robot.theta) * (coins[i][1] - robot.y) - math.sin(robot.theta) * (coins[i][0] - robot.x) < 0
+                    if not coinFait[i] and approcheCoin[i] and d > dCoinPrec[i] and aDroite:
+                        partirVersCoin(i)
+                        break
+                    if dCoinPrec[i] is not None:
+                        approcheCoin[i] = d < dCoinPrec[i]
+                    dCoinPrec[i] = d
+
+        # phase 2 : vers le coin, jusqu'a une nouvelle source ou a moins de Rarret du coin
+        elif phase == 2:
+            Vr = Vcontour
+            thetar = math.atan2(WPManager.yr - robot.y, WPManager.xr - robot.x)
+            if potentialValue < fSeuil:  # sorti de la zone de depart
+                sorti = True
+            if sorti and potentialValue >= fSeuil:
+                # nouvelle source : on en fait le tour
+                tourInitial = (contourX, contourY, contourTheta, xEntree, yEntree, eloigne)
+                contourX, contourY, contourTheta = [], [], []
+                xEntree, yEntree = robot.x, robot.y
+                allerVers(xEntree, yEntree)
+                eloigne = False
+                fPrev = potentialValue
+                phase = 1
+            elif WPManager.distanceToCurrentWP(robot.x, robot.y) < max(Rarret, distFinTour):
+                allerVers(xDepart, yDepart)
+                phase = 3
+
+        # phase 3 : retour au point de depart sur le contour, puis reprise du tour
+        elif phase == 3:
+            Vr = min(kpPos * WPManager.distanceToCurrentWP(robot.x, robot.y), Vcontour)
+            thetar = math.atan2(WPManager.yr - robot.y, WPManager.xr - robot.x)
+            if WPManager.distanceToCurrentWP(robot.x, robot.y) < epsilonWP:
+                allerVers(xEntree, yEntree)
+                fPrev = potentialValue
+                phase = 1
+
+        # phase 4 : aller au losange, phase 5 : parcourir le losange, phase 6 : aller au pic
         else:
-            if phase == 3:
+            if phase == 5:
                 mesX.append(robot.x)
                 mesY.append(robot.y)
                 mesF.append(potentialValue)
 
             if WPManager.distanceToCurrentWP(robot.x, robot.y) < epsilonWP:
-                if phase == 4:
+                if phase == 6:
                     print("Pic trouvé    : f = %.3f en (%.3f, %.3f)" % (pot.value([robot.x, robot.y]), robot.x, robot.y))
                     print("Pic théorique : f = %.3f en (%.3f, %.3f)" % (pot.value(pot.mu1), pot.mu1[0], pot.mu1[1]))
                     break
                 if WPManager.isWPListEmpty():
                     xPic, yPic = sommetParaboloide(mesX, mesY, mesF)
                     WPManager.WPList.append([xPic, yPic])
-                    phase = 4
+                    phase = 6
                 else:
-                    phase = 3
+                    phase = 5
                 WPManager.switchToNextWP()
 
             # velocity control input
@@ -237,7 +330,7 @@ simu.plotPotential3D(5)
 # show plots
 plt.show()
 
-"""
+
 # # Animation *********************************
 fig = plt.figure()
 ax = fig.add_subplot(111, aspect='equal', autoscale_on=False, xlim=(-25, 25), ylim=(-25, 25))
@@ -282,7 +375,7 @@ def animate(i):
 
 # only animate simulated steps (arrays are NaN-padded after the break), subsampled
 nSteps = int(np.count_nonzero(~np.isnan(simu.x)))
-frameStep = 20  # one frame every 20*dt = 0.2 s
+frameStep = 50  # one frame every 50*dt = 0.5 s
 frames = np.arange(1, nSteps, frameStep)
 
 ani = animation.FuncAnimation(fig, animate, frames, interval=40, blit=True, init_func=initAnimation, repeat=False)
@@ -292,4 +385,3 @@ print("robot.gif saved")
 
 # Show live window
 plt.show()
-"""
