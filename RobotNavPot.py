@@ -73,8 +73,9 @@ seuilVirage = 0.3    # baisse de cap (rad) qui signale un virage a droite
 nbPtsMin = 50        # arcs plus courts ignores
 tolDisque = 2.0      # marge (m) : un point du contour a plus de tolDisque a l'interieur du cercle l'invalide
 
-# finition
-rLosange = 2.0       # demi-diagonale du losange autour du centre estime (m)
+# finition : recherche pas a pas autour du centre estime
+pas = 1.0            # pas initial de la recherche (m)
+pasMin = 0.1         # la recherche s'arrete quand le pas devient plus petit (m)
 
 # verification des coins
 coins = [[-25.0, 25.0], [25.0, 25.0], [25.0, -25.0]]
@@ -88,15 +89,15 @@ dedans = pot.value([x0, y0]) >= fSeuil
 contourX = []
 contourY = []
 contourTheta = []
-mesX = []
-mesY = []
-mesF = []
+xMeil, yMeil, fMeil = 0.0, 0.0, 0.0  # meilleur point mesure pendant la recherche pas a pas
+voisins = [] # voisins restant a mesurer autour du meilleur point
+ameliore = False # un voisin meilleur a ete trouve
 xEntree, yEntree = x0, y0  # point d'entree du tour en cours
 xDepart, yDepart = math.inf, math.inf  # point de depart vers un coin
 coinFait = [False] * len(coins)
 dCoinPrec = [None] * len(coins)
 approcheCoin = [False] * len(coins)
-tourInitial = None    # tour du nuage initial mis de cote pendant le tour d'une source de coin
+tourInitial = None # tour du nuage initial mis de cote pendant le tour d'une source de coin
 xSourceCoin, ySourceCoin, RsourceCoin = 0.0, 0.0, 0.0  # plus grand cercle trouve parmi les sources de coin
 
 
@@ -149,25 +150,22 @@ def allerVers(xw, yw):
     WPManager.switchToNextWP()
 
 
-# quitte le contour vers le coin i
+# quitte le contour vers le coin i (sauf s'il n'y a pas la place pour une source plus grande pres du coin)
 def partirVersCoin(i):
     global xDepart, yDepart, Rarret, sorti, phase
     coinFait[i] = True
-    xDepart, yDepart = robot.x, robot.y
     Rarret = plusGrandCercle(contourX, contourY, contourTheta)[2]
+    if math.hypot(coins[i][0] - robot.x, coins[i][1] - robot.y) < max(Rarret, distFinTour):
+        return  # coin deja a moins de Rarret : on reste sur le contour
+    xDepart, yDepart = robot.x, robot.y
     sorti = False
     allerVers(coins[i][0], coins[i][1])
     phase = 2
 
 
-# sommet du paraboloide f = a + b x + c y + d x^2 + e xy + g y^2
-def sommetParaboloide(X, Y, F):
-    X = np.array(X)
-    Y = np.array(Y)
-    A = np.column_stack([np.ones_like(X), X, Y, X**2, X * Y, Y**2])
-    a, b, c, d, e, g = np.linalg.lstsq(A, np.array(F), rcond=None)[0]
-    xPic, yPic = np.linalg.solve([[2 * d, e], [e, 2 * g]], [-b, -c])
-    return xPic, yPic
+# les 4 voisins d'un point a la distance p
+def voisinsDe(x, y, p):
+    return [[x + p, y], [x, y + p], [x - p, y], [x, y - p]]
 
 
 # loop on simulation time
@@ -220,9 +218,8 @@ for t in simu.t:
                     # tour initial complet : on garde le plus grand cercle (nuage initial ou source de coin)
                     if RsourceCoin > R:
                         xc, yc = xSourceCoin, ySourceCoin
-                    # losange autour du centre estime
-                    WPManager.WPList = [[xc + rLosange, yc], [xc, yc + rLosange], [xc - rLosange, yc], [xc, yc - rLosange], [xc + rLosange, yc]]
-                    WPManager.switchToNextWP()
+                    # aller au centre estime
+                    allerVers(xc, yc)
                     phase = 4
 
             # nuage initial : au point le plus proche d'un coin, on part le verifier
@@ -266,25 +263,34 @@ for t in simu.t:
                 fPrev = potentialValue
                 phase = 1
 
-        # phase 4 : aller au losange, phase 5 : parcourir le losange, phase 6 : aller au pic
+        # phase 4 : aller au centre estime, phase 5 : recherche pas a pas, phase 6 : aller au pic
         else:
-            if phase == 5:
-                mesX.append(robot.x)
-                mesY.append(robot.y)
-                mesF.append(potentialValue)
-
             if WPManager.distanceToCurrentWP(robot.x, robot.y) < epsilonWP:
                 if phase == 6:
                     print("Pic trouvé    : f = %.3f en (%.3f, %.3f)" % (pot.value([robot.x, robot.y]), robot.x, robot.y))
                     print("Pic théorique : f = %.3f en (%.3f, %.3f)" % (pot.value(pot.mu1), pot.mu1[0], pot.mu1[1]))
                     break
-                if WPManager.isWPListEmpty():
-                    xPic, yPic = sommetParaboloide(mesX, mesY, mesF)
-                    WPManager.WPList.append([xPic, yPic])
+                if phase == 4:
+                    # centre atteint : debut de la recherche
+                    xMeil, yMeil, fMeil = robot.x, robot.y, potentialValue
+                    voisins, ameliore = voisinsDe(xMeil, yMeil, pas), False
+                    phase = 5
+                else:
+                    # phase 5 : un voisin vient d'etre mesure
+                    if potentialValue > fMeil:
+                        xMeil, yMeil, fMeil = robot.x, robot.y, potentialValue
+                        ameliore = True
+                    if not voisins:
+                        # les 4 voisins sont mesures : si aucun n'est meilleur, on divise le pas par 2
+                        if not ameliore:
+                            pas = pas / 2
+                        voisins, ameliore = voisinsDe(xMeil, yMeil, pas), False
+                if pas < pasMin:
+                    allerVers(xMeil, yMeil)
                     phase = 6
                 else:
-                    phase = 5
-                WPManager.switchToNextWP()
+                    allerVers(voisins[0][0], voisins[0][1])
+                    voisins.pop(0)
 
             # velocity control input
             Vr = kpPos * WPManager.distanceToCurrentWP(robot.x, robot.y)
